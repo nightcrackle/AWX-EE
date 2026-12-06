@@ -1,0 +1,57 @@
+---
+name: execution-environment
+
+# Pull requests build and check the image; only main publishes it to ghcr.io.
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+  packages: write
+
+concurrency:
+  group: ee-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      # Never a floating tag: AWX pulls a tag once, so a tag must name one image for good.
+      - name: Name the image
+        run: echo "TAG=ghcr.io/$GITHUB_REPOSITORY_OWNER/awx-ee:2.20.12-$GITHUB_RUN_NUMBER" >> "$GITHUB_ENV"
+
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
+
+      - name: Build the image
+        run: docker build -f Containerfile -t "$TAG" .
+
+      # Proves the check below can see the warnings: the stock image must show all three.
+      - name: The base image shows the three warnings
+        run: |
+          out=$(bash tests/run.sh "$(sed -n 's/^FROM //p' Containerfile)" | tr -s ' \n' ' ')
+          echo "$out"
+          for w in 'ANSIBLE_COLLECTIONS_PATHS option' 'Invalid characters were found in group names' \
+                   'Collection community.general does not support Ansible version'; do
+            grep -qF "$w" <<<"$out" || { echo "::error::base image did not show: $w"; exit 1; }
+          done
+
+      - name: The new image shows no warning
+        run: |
+          out=$(bash tests/run.sh "$TAG")
+          echo "$out"
+          if grep -E 'WARNING|DEPRECATION' <<<"$out"; then exit 1; fi
+          grep -q 'ok=1 ' <<<"$out"
+
+      - name: Publish the image
+        if: github.ref == 'refs/heads/main'
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          echo "$GH_TOKEN" | docker login ghcr.io -u "$GITHUB_ACTOR" --password-stdin
+          docker push "$TAG"
+          echo "Set the AWX Execution Environment image to \`$TAG\`" >> "$GITHUB_STEP_SUMMARY"

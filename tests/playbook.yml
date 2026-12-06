@@ -1,0 +1,8 @@
+---
+- name: Load community.general from the project collections
+  hosts: web-servers
+  gather_facts: false
+  tasks:
+    - name: Use a community.general plugin
+      ansible.builtin.debug:
+        msg: "{{ lookup('community.general.random_string', length=8) }}"
